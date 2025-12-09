@@ -72,6 +72,24 @@ Implement Nordic UART Service (NUS) over BLE to enable logging and command execu
 - README instructions work for fresh setup
 **Status**: Not Started
 
+## Stage 6: Component Architecture & Code Isolation
+**Goal**: Refactor into reusable ESP-IDF component for use in other projects
+**Success Criteria**:
+- Code organized as ESP-IDF component in `components/ble_serial/`
+- Clear public API in `include/ble_serial.h`
+- Private implementation details hidden in `src/`
+- Component CMakeLists.txt with proper dependencies
+- Optional Kconfig for component configuration
+- Callback-based API for custom command registration
+- Example application demonstrates component usage
+**Tests**:
+- Component can be added to a new project
+- Public API is clean and well-documented
+- Private headers not accessible from main app
+- Configuration options work via menuconfig
+- Custom commands can be registered from main app
+**Status**: Not Started
+
 ## Implementation Notes
 - Use NimBLE (lighter than Bluedroid) for BLE stack
 - Use FreeRTOS queues for thread-safe data passing between BLE callbacks and command task
