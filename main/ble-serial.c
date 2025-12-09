@@ -12,6 +12,7 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "nus_service.h"
+#include "cmd_processor.h"
 
 /* External function from NimBLE store */
 void ble_store_config_init(void);
@@ -33,13 +34,10 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg);
 /* NUS RX callback - called when data is received */
 static void nus_rx_callback(uint16_t conn_handle, const uint8_t *data, uint16_t len)
 {
-    ESP_LOGI(TAG, "NUS RX: %.*s (len=%d)", len, data, len);
+    ESP_LOGD(TAG, "NUS RX: %d bytes", len);
 
-    /* Echo back for testing */
-    char response[256];
-    int response_len = snprintf(response, sizeof(response),
-                               "Echo: %.*s\r\n", len, data);
-    nus_send(conn_handle, (uint8_t *)response, response_len);
+    /* Queue command for processing */
+    cmd_processor_queue(conn_handle, data, len);
 }
 
 /* GAP event handler */
@@ -237,6 +235,9 @@ static void ble_init(void)
     /* Initialize BLE store configuration */
     ble_store_config_init();
 
+    /* Set preferred MTU to allow larger transfers */
+    ble_att_set_preferred_mtu(512);
+
     /* Start the host task */
     nimble_port_freertos_init(ble_host_task);
 }
@@ -245,6 +246,12 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "=== BLE Serial Application Starting ===");
     ESP_LOGI(TAG, "ESP-IDF Version: %s", esp_get_idf_version());
+
+    /* Initialize command processor */
+    if (cmd_processor_init() != 0) {
+        ESP_LOGE(TAG, "Failed to initialize command processor");
+        return;
+    }
 
     /* Initialize BLE */
     ble_init();

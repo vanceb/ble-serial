@@ -32,15 +32,15 @@ Implement Nordic UART Service (NUS) over BLE to enable logging and command execu
 ## Stage 3: FreeRTOS Task for Command Processing
 **Goal**: Create task to process commands received over BLE
 **Success Criteria**:
-- FreeRTOS task receives data from BLE RX characteristic via queue
-- Basic command parser recognizes simple commands (e.g., "hello", "version")
-- Responses sent back via BLE TX characteristic
-- Task handles concurrent BLE events gracefully
+- FreeRTOS task receives data from BLE RX characteristic via queue ✓
+- Basic command parser recognizes simple commands (e.g., "hello", "version") ✓
+- Responses sent back via BLE TX characteristic ✓
+- Task handles concurrent BLE events gracefully ✓
 **Tests**:
-- Send "hello" command → receive "Hello from ESP32-S3" response
-- Send "version" command → receive firmware version
-- Multiple rapid commands processed in order
-**Status**: Not Started
+- Send "hello" command → receive "Hello from ESP32-S3" response ✓
+- Send "version" command → receive firmware version ✓
+- Multiple rapid commands processed in order ✓
+**Status**: Complete
 
 ## Stage 4: Logging Integration & Command Extensions
 **Goal**: Route ESP_LOG output to BLE and add useful commands
