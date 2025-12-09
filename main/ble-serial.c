@@ -1,3 +1,24 @@
+/**
+ * BLE Serial - Main Application
+ *
+ * Implements a BLE serial interface using Nordic UART Service (NUS) protocol.
+ * Provides command execution and optional ESP-IDF log streaming over BLE.
+ *
+ * Architecture:
+ * - BLE peripheral role with NimBLE stack (lighter than Bluedroid)
+ * - Legacy advertising for broad device compatibility
+ * - Nordic UART Service (NUS) for serial communication
+ * - FreeRTOS task-based command processing
+ * - Custom vprintf handler for log routing to BLE
+ *
+ * Key Design Decisions:
+ * - NimBLE over Bluedroid: Smaller memory footprint
+ * - Legacy advertising: Better compatibility vs extended advertising
+ * - Separate NUS and command processor: Clean separation of concerns
+ * - NimBLE log filtering: Prevents recursion and reduces BLE terminal noise
+ * - 20ms notification delay: Prevents BLE notification queue overflow
+ */
+
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"

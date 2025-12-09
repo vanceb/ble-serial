@@ -1,0 +1,257 @@
+# BLE Serial - ESP32-S3 Nordic UART Service
+
+A Bluetooth Low Energy (BLE) serial interface for ESP32-S3 using the Nordic UART Service (NUS) protocol. Enables command execution and ESP-IDF log streaming over BLE.
+
+## Features
+
+- **Nordic UART Service (NUS)**: Standard BLE serial protocol compatible with nRF Connect and other NUS-compatible apps
+- **Command Processor**: FreeRTOS-based command handling with extensible command set
+- **BLE Logging**: Stream ESP-IDF logs to BLE terminal (optional, toggled via command)
+- **Built-in Commands**:
+  - `hello` - Test connectivity
+  - `version` - Show firmware and ESP-IDF version
+  - `status` - Display heap usage and uptime
+  - `speed` - Throughput test (20 messages)
+  - `log on/off` - Toggle BLE logging
+  - `reset` - Reboot device
+  - `help` - List available commands
+- **MTU Negotiation**: Supports up to 512-byte MTU for efficient data transfer
+- **Clean BLE Output**: NimBLE internal logs filtered from BLE terminal
+
+## Hardware Requirements
+
+- ESP32-S3 development board
+- USB cable for flashing and UART monitoring
+
+## Software Requirements
+
+- ESP-IDF v6.1 or later
+- Python 3.8+ with ESP-IDF tools installed
+- BLE terminal app (recommended: nRF Connect for Mobile)
+
+## Building and Flashing
+
+### Setup ESP-IDF Environment
+
+```bash
+# Source ESP-IDF environment (adjust path to your installation)
+. $HOME/esp/esp-idf/export.sh
+```
+
+### Build
+
+```bash
+idf.py build
+```
+
+### Flash
+
+```bash
+# Auto-detect port and flash
+idf.py flash
+
+# Or specify port
+idf.py -p /dev/ttyUSB0 flash
+```
+
+### Monitor UART
+
+```bash
+idf.py monitor
+
+# Or combined flash and monitor
+idf.py flash monitor
+```
+
+## Usage
+
+### Connecting via BLE
+
+1. **Build and flash** the firmware to your ESP32-S3
+2. **Open nRF Connect** (or compatible BLE app) on your phone/tablet
+3. **Scan** for BLE devices
+4. **Find** device named `ESP32-S3-Serial`
+5. **Connect** to the device
+6. **Request MTU increase** (optional but recommended):
+   - In nRF Connect: tap the menu icon → Request MTU → enter 512
+7. **Navigate** to the Nordic UART Service (UUID: 6E400001-...)
+8. **Enable notifications** on the TX characteristic (UUID: 6E400003-...)
+9. **Send commands** via the RX characteristic (UUID: 6E400002-...)
+
+### Available Commands
+
+| Command | Description | Example |
+|---------|-------------|---------|
+| `hello` | Test connectivity | Returns greeting message |
+| `version` | Show firmware info | Displays firmware and ESP-IDF versions |
+| `status` | System information | Shows heap usage, uptime |
+| `speed` | Throughput test | Sends 20 test messages with timing |
+| `log on` | Enable BLE logging | ESP-IDF logs appear in BLE terminal |
+| `log off` | Disable BLE logging | Logs only go to UART |
+| `reset` | Reboot device | Device restarts after sending response |
+| `help` | List commands | Shows this command list |
+
+### BLE Logging
+
+By default, ESP-IDF logs only appear on UART. Use `log on` to stream them to BLE:
+
+```
+> log on
+BLE logging enabled
+
+I (12345) BLE-SERIAL: Initialization complete
+I (12346) CMD_PROC: Processing command: 'status'
+```
+
+Use `log off` to disable and reduce BLE traffic.
+
+**Note**: UART always shows full logs including NimBLE stack internals. BLE terminal shows clean application logs only.
+
+## Configuration
+
+Default configuration is in `sdkconfig.defaults`:
+
+```ini
+# Target device
+CONFIG_IDF_TARGET="esp32s3"
+
+# BLE stack (NimBLE)
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=n
+
+# BLE role
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+
+# Use legacy advertising (better compatibility)
+CONFIG_BT_NIMBLE_EXT_ADV=n
+```
+
+## Architecture
+
+```
+┌─────────────────────────────────────────┐
+│           BLE Terminal App              │
+│         (nRF Connect, etc.)             │
+└──────────────┬──────────────────────────┘
+               │ BLE (NUS Protocol)
+┌──────────────▼──────────────────────────┐
+│         ESP32-S3 Firmware               │
+│                                         │
+│  ┌────────────────────────────────┐    │
+│  │   NUS Service (GATT Server)    │    │
+│  │  - RX: Receive commands        │    │
+│  │  - TX: Send responses/logs     │    │
+│  └─────────────┬──────────────────┘    │
+│                │                        │
+│  ┌─────────────▼──────────────────┐    │
+│  │   Command Processor Task       │    │
+│  │  - FreeRTOS queue-based        │    │
+│  │  - Command parsing/execution   │    │
+│  └────────────────────────────────┘    │
+│                                         │
+│  ┌────────────────────────────────┐    │
+│  │   Custom vprintf Handler       │    │
+│  │  - Routes ESP_LOG to BLE       │    │
+│  │  - Filters NimBLE noise        │    │
+│  └────────────────────────────────┘    │
+└─────────────────────────────────────────┘
+```
+
+## Troubleshooting
+
+### Device not appearing in BLE scan
+
+- Ensure device is powered and firmware flashed successfully
+- Check UART output for "Advertising started" message
+- Try power cycling the ESP32-S3
+- Ensure phone/tablet Bluetooth is enabled
+
+### Cannot connect to device
+
+- Check UART for connection errors
+- Try restarting both device and phone
+- Ensure no other device is connected
+
+### Truncated responses
+
+- Request MTU increase in your BLE app (512 bytes recommended)
+- Check UART logs for "MTU update event" message
+- Some older phones may not support larger MTUs
+
+### Logs not appearing in BLE terminal
+
+- Ensure you ran `log on` command
+- Verify notifications are enabled on TX characteristic
+- Check UART to confirm logs are being generated
+
+### Device resets unexpectedly
+
+- Check UART output for panic/crash messages
+- Monitor heap usage with `status` command
+- Reduce log verbosity if memory constrained
+
+## File Structure
+
+```
+ble-serial/
+├── main/
+│   ├── ble-serial.c         # Main application & BLE setup
+│   ├── nus_service.c        # Nordic UART Service implementation
+│   ├── nus_service.h
+│   ├── cmd_processor.c      # Command processing task
+│   ├── cmd_processor.h
+│   └── CMakeLists.txt
+├── sdkconfig.defaults       # Default configuration
+├── CMakeLists.txt           # Root build config
+├── IMPLEMENTATION_PLAN.md   # Development roadmap
+└── README.md                # This file
+```
+
+## Development
+
+### Adding Custom Commands
+
+Edit `cmd_processor.c`:
+
+1. Add forward declaration:
+```c
+static void cmd_mycommand(uint16_t conn_handle);
+```
+
+2. Add to command parser in `process_command()`:
+```c
+} else if (strcmp(cmd_name, "mycommand") == 0) {
+    cmd_mycommand(conn_handle);
+```
+
+3. Implement handler:
+```c
+static void cmd_mycommand(uint16_t conn_handle)
+{
+    send_response(conn_handle, "My custom response\r\n");
+}
+```
+
+4. Update help text in `cmd_help()`
+
+### Build Configuration
+
+Modify `sdkconfig` via menuconfig:
+```bash
+idf.py menuconfig
+```
+
+Key settings:
+- Component config → Bluetooth → NimBLE Options
+- Component config → Log output
+
+## License
+
+This project is provided as-is for educational and development purposes.
+
+## Acknowledgments
+
+- Built with ESP-IDF v6.1
+- Uses NimBLE BLE stack
+- Implements Nordic UART Service specification
