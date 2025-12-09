@@ -1,0 +1,212 @@
+#include <stdio.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "nvs_flash.h"
+#include "esp_nimble_hci.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+
+/* External function from NimBLE store */
+void ble_store_config_init(void);
+
+static const char *TAG = "BLE-SERIAL";
+
+#define DEVICE_NAME "ESP32-S3-Serial"
+
+/* BLE address type - determined at sync */
+static uint8_t own_addr_type;
+
+/* Forward declarations */
+static void ble_start_advertising(void);
+static int ble_gap_event(struct ble_gap_event *event, void *arg);
+
+/* GAP event handler */
+static int ble_gap_event(struct ble_gap_event *event, void *arg)
+{
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        ESP_LOGI(TAG, "Connection %s; status=%d",
+                 event->connect.status == 0 ? "established" : "failed",
+                 event->connect.status);
+
+        if (event->connect.status != 0) {
+            /* Connection failed; resume advertising */
+            ble_start_advertising();
+        }
+        break;
+
+    case BLE_GAP_EVENT_DISCONNECT:
+        ESP_LOGI(TAG, "Disconnected; reason=%d", event->disconnect.reason);
+        /* Resume advertising */
+        ble_start_advertising();
+        break;
+
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        ESP_LOGI(TAG, "Advertising complete; reason=%d", event->adv_complete.reason);
+        break;
+
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        ESP_LOGI(TAG, "Subscribe event; attr_handle=%d", event->subscribe.attr_handle);
+        break;
+
+    case BLE_GAP_EVENT_MTU:
+        ESP_LOGI(TAG, "MTU update event; conn_handle=%d cid=%d mtu=%d",
+                 event->mtu.conn_handle, event->mtu.channel_id, event->mtu.value);
+        break;
+    }
+
+    return 0;
+}
+
+/* Start advertising */
+static void ble_start_advertising(void)
+{
+    struct ble_gap_adv_params adv_params;
+    struct ble_hs_adv_fields fields;
+    const char *name;
+    int rc;
+
+    /* Stop any previous advertising */
+    ble_gap_adv_stop();
+
+    /* Set advertising fields */
+    memset(&fields, 0, sizeof(fields));
+
+    /* Set flags */
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+
+    /* Include TX power */
+    fields.tx_pwr_lvl_is_present = 1;
+    fields.tx_pwr_lvl = BLE_HS_ADV_TX_PWR_LVL_AUTO;
+
+    /* Get device name from GAP service */
+    name = ble_svc_gap_device_name();
+    fields.name = (uint8_t *)name;
+    fields.name_len = strlen(name);
+    fields.name_is_complete = 1;
+
+    rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "error setting advertisement data; rc=%d", rc);
+        return;
+    }
+
+    /* Set advertising parameters */
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    adv_params.itvl_min = 0;
+    adv_params.itvl_max = 0;
+
+    /* Start advertising */
+    rc = ble_gap_adv_start(own_addr_type, NULL, BLE_HS_FOREVER,
+                           &adv_params, ble_gap_event, NULL);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "error enabling advertisement; rc=%d", rc);
+        return;
+    }
+
+    ESP_LOGI(TAG, "Advertising started");
+}
+
+/* BLE sync callback */
+static void ble_on_sync(void)
+{
+    int rc;
+
+    ESP_LOGI(TAG, "BLE stack synchronized");
+
+    /* Figure out address to use while advertising */
+    rc = ble_hs_util_ensure_addr(0);
+    assert(rc == 0);
+
+    /* Get and print our address */
+    rc = ble_hs_id_infer_auto(0, &own_addr_type);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "error determining address type; rc=%d", rc);
+        return;
+    }
+
+    uint8_t addr_val[6] = {0};
+    rc = ble_hs_id_copy_addr(own_addr_type, addr_val, NULL);
+    ESP_LOGI(TAG, "Device Address: %02x:%02x:%02x:%02x:%02x:%02x",
+             addr_val[5], addr_val[4], addr_val[3],
+             addr_val[2], addr_val[1], addr_val[0]);
+
+    /* Start advertising */
+    ble_start_advertising();
+}
+
+/* BLE reset callback */
+static void ble_on_reset(int reason)
+{
+    ESP_LOGE(TAG, "BLE stack reset, reason=%d", reason);
+}
+
+/* NimBLE host task */
+static void ble_host_task(void *param)
+{
+    ESP_LOGI(TAG, "BLE Host Task Started");
+    nimble_port_run();
+
+    /* This should never return */
+    nimble_port_freertos_deinit();
+}
+
+/* Initialize BLE */
+static void ble_init(void)
+{
+    ESP_LOGI(TAG, "Initializing NVS");
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
+
+    ESP_LOGI(TAG, "Initializing NimBLE");
+
+    /* Initialize NimBLE controller and host */
+    ret = nimble_port_init();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to init nimble %d ", ret);
+        return;
+    }
+
+    /* Initialize the NimBLE host configuration */
+    ble_hs_cfg.reset_cb = ble_on_reset;
+    ble_hs_cfg.sync_cb = ble_on_sync;
+    ble_hs_cfg.gatts_register_cb = NULL;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+
+    /* Set device name */
+    int rc = ble_svc_gap_device_name_set(DEVICE_NAME);
+    assert(rc == 0);
+
+    /* Initialize mandatory GATT and GAP services */
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+
+    /* Initialize BLE store configuration */
+    ble_store_config_init();
+
+    /* Start the host task */
+    nimble_port_freertos_init(ble_host_task);
+}
+
+void app_main(void)
+{
+    ESP_LOGI(TAG, "=== BLE Serial Application Starting ===");
+    ESP_LOGI(TAG, "ESP-IDF Version: %s", esp_get_idf_version());
+
+    /* Initialize BLE */
+    ble_init();
+
+    ESP_LOGI(TAG, "Initialization complete");
+}
