@@ -19,15 +19,15 @@ Implement Nordic UART Service (NUS) over BLE to enable logging and command execu
 ## Stage 2: Nordic UART Service (NUS) GATT Server
 **Goal**: Implement NUS service with RX/TX characteristics
 **Success Criteria**:
-- NUS service (UUID: 6E400001-B5A3-F393-E0A9-E50E24DCCA9E) registered
-- RX characteristic (UUID: 6E400002..., Write) accepts data
-- TX characteristic (UUID: 6E400003..., Notify) sends data
-- BLE clients can connect and discover service
+- NUS service (UUID: 6E400001-B5A3-F393-E0A9-E50E24DCCA9E) registered ✓
+- RX characteristic (UUID: 6E400002..., Write) accepts data ✓
+- TX characteristic (UUID: 6E400003..., Notify) sends data ✓
+- BLE clients can connect and discover service ✓
 **Tests**:
-- nRF Connect/similar app shows NUS service and characteristics
-- Write to RX characteristic triggers callback
-- Data sent via TX characteristic appears in client app
-**Status**: Not Started
+- nRF Connect/similar app shows NUS service and characteristics ✓
+- Write to RX characteristic triggers callback ✓
+- Data sent via TX characteristic appears in client app ✓
+**Status**: Complete
 
 ## Stage 3: FreeRTOS Task for Command Processing
 **Goal**: Create task to process commands received over BLE

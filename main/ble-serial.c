@@ -11,11 +11,15 @@
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "nus_service.h"
 
 /* External function from NimBLE store */
 void ble_store_config_init(void);
 
 static const char *TAG = "BLE-SERIAL";
+
+/* Current connection handle */
+static uint16_t nus_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 
 #define DEVICE_NAME "ESP32-S3-Serial"
 
@@ -26,6 +30,18 @@ static uint8_t own_addr_type;
 static void ble_start_advertising(void);
 static int ble_gap_event(struct ble_gap_event *event, void *arg);
 
+/* NUS RX callback - called when data is received */
+static void nus_rx_callback(uint16_t conn_handle, const uint8_t *data, uint16_t len)
+{
+    ESP_LOGI(TAG, "NUS RX: %.*s (len=%d)", len, data, len);
+
+    /* Echo back for testing */
+    char response[256];
+    int response_len = snprintf(response, sizeof(response),
+                               "Echo: %.*s\r\n", len, data);
+    nus_send(conn_handle, (uint8_t *)response, response_len);
+}
+
 /* GAP event handler */
 static int ble_gap_event(struct ble_gap_event *event, void *arg)
 {
@@ -35,14 +51,19 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg)
                  event->connect.status == 0 ? "established" : "failed",
                  event->connect.status);
 
-        if (event->connect.status != 0) {
+        if (event->connect.status == 0) {
+            /* Connection established */
+            nus_conn_handle = event->connect.conn_handle;
+        } else {
             /* Connection failed; resume advertising */
+            nus_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             ble_start_advertising();
         }
         break;
 
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "Disconnected; reason=%d", event->disconnect.reason);
+        nus_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         /* Resume advertising */
         ble_start_advertising();
         break;
@@ -94,6 +115,19 @@ static void ble_start_advertising(void)
     rc = ble_gap_adv_set_fields(&fields);
     if (rc != 0) {
         ESP_LOGE(TAG, "error setting advertisement data; rc=%d", rc);
+        return;
+    }
+
+    /* Set scan response with NUS service UUID (128-bit too large for adv data) */
+    struct ble_hs_adv_fields rsp_fields;
+    memset(&rsp_fields, 0, sizeof(rsp_fields));
+    rsp_fields.uuids128 = &nus_service_uuid;
+    rsp_fields.num_uuids128 = 1;
+    rsp_fields.uuids128_is_complete = 1;
+
+    rc = ble_gap_adv_rsp_set_fields(&rsp_fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "error setting scan response data; rc=%d", rc);
         return;
     }
 
@@ -192,6 +226,13 @@ static void ble_init(void)
     /* Initialize mandatory GATT and GAP services */
     ble_svc_gap_init();
     ble_svc_gatt_init();
+
+    /* Initialize NUS (Nordic UART Service) */
+    rc = nus_service_init(nus_rx_callback);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "Failed to init NUS service; rc=%d", rc);
+        return;
+    }
 
     /* Initialize BLE store configuration */
     ble_store_config_init();
