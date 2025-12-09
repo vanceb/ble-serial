@@ -9,6 +9,7 @@
 #include "freertos/queue.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "host/ble_hs.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -27,6 +28,10 @@ typedef struct {
 /* Command queue */
 static QueueHandle_t cmd_queue = NULL;
 
+/* BLE logging state */
+static bool ble_logging_enabled = false;
+static uint16_t log_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+
 /* Forward declarations */
 static void cmd_processor_task(void *param);
 static void process_command(uint16_t conn_handle, const char *cmd, uint16_t len);
@@ -38,6 +43,8 @@ static void cmd_version(uint16_t conn_handle);
 static void cmd_help(uint16_t conn_handle);
 static void cmd_status(uint16_t conn_handle);
 static void cmd_speed(uint16_t conn_handle);
+static void cmd_reset(uint16_t conn_handle);
+static void cmd_log(uint16_t conn_handle, const char *arg);
 
 int cmd_processor_init(void)
 {
@@ -114,19 +121,32 @@ static void process_command(uint16_t conn_handle, const char *cmd, uint16_t len)
         return;
     }
 
-    /* Parse and execute command */
-    if (strcmp(cmd, "hello") == 0) {
+    /* Parse command and arguments */
+    char cmd_name[32];
+    char cmd_arg[32];
+    int tokens = sscanf(cmd, "%31s %31s", cmd_name, cmd_arg);
+
+    /* Execute command */
+    if (strcmp(cmd_name, "hello") == 0) {
         cmd_hello(conn_handle);
-    } else if (strcmp(cmd, "version") == 0) {
+    } else if (strcmp(cmd_name, "version") == 0) {
         cmd_version(conn_handle);
-    } else if (strcmp(cmd, "help") == 0) {
+    } else if (strcmp(cmd_name, "help") == 0) {
         cmd_help(conn_handle);
-    } else if (strcmp(cmd, "status") == 0) {
+    } else if (strcmp(cmd_name, "status") == 0) {
         cmd_status(conn_handle);
-    } else if (strcmp(cmd, "speed") == 0) {
+    } else if (strcmp(cmd_name, "speed") == 0) {
         cmd_speed(conn_handle);
+    } else if (strcmp(cmd_name, "reset") == 0) {
+        cmd_reset(conn_handle);
+    } else if (strcmp(cmd_name, "log") == 0) {
+        if (tokens >= 2) {
+            cmd_log(conn_handle, cmd_arg);
+        } else {
+            send_response(conn_handle, "Usage: log [on|off]\r\n");
+        }
     } else {
-        send_response(conn_handle, "Unknown command: '%s'\r\nType 'help' for available commands.\r\n", cmd);
+        send_response(conn_handle, "Unknown command: '%s'\r\nType 'help' for available commands.\r\n", cmd_name);
     }
 }
 
@@ -173,11 +193,13 @@ static void cmd_help(uint16_t conn_handle)
 {
     send_response(conn_handle,
         "Available commands:\r\n"
-        "  hello   - Say hello\r\n"
-        "  version - Show firmware version\r\n"
-        "  status  - Show system status\r\n"
-        "  speed   - Test throughput with multiple messages\r\n"
-        "  help    - Show this help\r\n");
+        "  hello        - Say hello\r\n"
+        "  version      - Show firmware version\r\n"
+        "  status       - Show system status\r\n"
+        "  speed        - Test throughput with multiple messages\r\n"
+        "  log [on|off] - Enable/disable BLE logging\r\n"
+        "  reset        - Reboot device\r\n"
+        "  help         - Show this help\r\n");
 }
 
 /* Command: status */
@@ -212,4 +234,42 @@ static void cmd_speed(uint16_t conn_handle)
     send_response(conn_handle, "=== Speed Test Complete ===\r\n");
     send_response(conn_handle, "Sent 20 messages in %lu ms (avg %lu ms/msg)\r\n",
                  duration, duration / 20);
+}
+
+/* Command: reset - Reboot the device */
+static void cmd_reset(uint16_t conn_handle)
+{
+    send_response(conn_handle, "Rebooting device...\r\n");
+    vTaskDelay(pdMS_TO_TICKS(100)); /* Give time for message to send */
+    esp_restart();
+}
+
+/* Command: log - Enable/disable BLE logging */
+static void cmd_log(uint16_t conn_handle, const char *arg)
+{
+    if (strcmp(arg, "on") == 0) {
+        ble_logging_enabled = true;
+        send_response(conn_handle, "BLE logging enabled\r\n");
+    } else if (strcmp(arg, "off") == 0) {
+        ble_logging_enabled = false;
+        send_response(conn_handle, "BLE logging disabled\r\n");
+    } else {
+        send_response(conn_handle, "Invalid parameter. Usage: log [on|off]\r\n");
+    }
+}
+
+/* Public API: Set connection handle for logging */
+void cmd_processor_set_conn_handle(uint16_t conn_handle)
+{
+    log_conn_handle = conn_handle;
+}
+
+/* Public API: Send log output to BLE if enabled and connected */
+void cmd_processor_send_log(const char *log_str, uint16_t len)
+{
+    /* Only send if logging is enabled and we have an active connection */
+    if (ble_logging_enabled && log_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        /* Send without the delay since logs are already rate-limited by the system */
+        nus_send(log_conn_handle, (const uint8_t *)log_str, len);
+    }
 }

@@ -25,4 +25,17 @@ int cmd_processor_init(void);
  */
 int cmd_processor_queue(uint16_t conn_handle, const uint8_t *data, uint16_t len);
 
+/**
+ * Set the current BLE connection handle for logging
+ * @param conn_handle BLE connection handle (or BLE_HS_CONN_HANDLE_NONE if disconnected)
+ */
+void cmd_processor_set_conn_handle(uint16_t conn_handle);
+
+/**
+ * Send log output to BLE if logging is enabled and connected
+ * @param log_str Log string to send
+ * @param len Length of log string
+ */
+void cmd_processor_send_log(const char *log_str, uint16_t len);
+
 #endif /* CMD_PROCESSOR_H */

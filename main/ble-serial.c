@@ -27,6 +27,9 @@ static uint16_t nus_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 /* BLE address type - determined at sync */
 static uint8_t own_addr_type;
 
+/* Original vprintf handler for chaining */
+static vprintf_like_t original_vprintf = NULL;
+
 /* Forward declarations */
 static void ble_start_advertising(void);
 static int ble_gap_event(struct ble_gap_event *event, void *arg);
@@ -52,9 +55,11 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg)
         if (event->connect.status == 0) {
             /* Connection established */
             nus_conn_handle = event->connect.conn_handle;
+            cmd_processor_set_conn_handle(event->connect.conn_handle);
         } else {
             /* Connection failed; resume advertising */
             nus_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            cmd_processor_set_conn_handle(BLE_HS_CONN_HANDLE_NONE);
             ble_start_advertising();
         }
         break;
@@ -62,6 +67,7 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "Disconnected; reason=%d", event->disconnect.reason);
         nus_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        cmd_processor_set_conn_handle(BLE_HS_CONN_HANDLE_NONE);
         /* Resume advertising */
         ble_start_advertising();
         break;
@@ -181,6 +187,49 @@ static void ble_on_reset(int reason)
     ESP_LOGE(TAG, "BLE stack reset, reason=%d", reason);
 }
 
+/* Custom vprintf handler for routing logs to BLE */
+static int ble_vprintf_handler(const char *fmt, va_list args)
+{
+    static char log_buffer[256];
+    static bool in_vprintf = false;
+    int len;
+
+    /* Prevent recursion - if we're already in vprintf, use original handler */
+    if (in_vprintf) {
+        if (original_vprintf) {
+            return original_vprintf(fmt, args);
+        }
+        return 0;
+    }
+
+    in_vprintf = true;
+
+    /* Format the log message once */
+    va_list args_copy;
+    va_copy(args_copy, args);
+    len = vsnprintf(log_buffer, sizeof(log_buffer), fmt, args_copy);
+    va_end(args_copy);
+
+    /* Send to UART using original handler (always) - proper chaining */
+    if (original_vprintf) {
+        original_vprintf(fmt, args);
+    }
+
+    /* Send to BLE if enabled and connected
+     * Skip NimBLE internal logs - these are generated as a side effect
+     * of BLE transmission and would create noise on the BLE terminal.
+     * UART gets full logs (including NimBLE) for debugging. */
+    if (len > 0 && len < sizeof(log_buffer)) {
+        if (strstr(log_buffer, "NimBLE:") == NULL) {
+            cmd_processor_send_log(log_buffer, len);
+        }
+    }
+
+    in_vprintf = false;
+
+    return len;
+}
+
 /* NimBLE host task */
 static void ble_host_task(void *param)
 {
@@ -252,6 +301,9 @@ void app_main(void)
         ESP_LOGE(TAG, "Failed to initialize command processor");
         return;
     }
+
+    /* Save original vprintf handler and install custom handler for BLE output */
+    original_vprintf = esp_log_set_vprintf(ble_vprintf_handler);
 
     /* Initialize BLE */
     ble_init();
