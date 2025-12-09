@@ -32,6 +32,7 @@
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "ble_serial.h"
 #include "nus_service.h"
 #include "cmd_processor.h"
 
@@ -42,8 +43,6 @@ static const char *TAG = "BLE-SERIAL";
 
 /* Current connection handle */
 static uint16_t nus_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-
-#define DEVICE_NAME "ESP32-S3-Serial"
 
 /* BLE address type - determined at sync */
 static uint8_t own_addr_type;
@@ -262,7 +261,7 @@ static void ble_host_task(void *param)
 }
 
 /* Initialize BLE */
-static void ble_init(void)
+static esp_err_t ble_init(const char *device_name)
 {
     ESP_LOGI(TAG, "Initializing NVS");
     esp_err_t ret = nvs_flash_init();
@@ -278,7 +277,7 @@ static void ble_init(void)
     ret = nimble_port_init();
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to init nimble %d ", ret);
-        return;
+        return ESP_FAIL;
     }
 
     /* Initialize the NimBLE host configuration */
@@ -288,8 +287,12 @@ static void ble_init(void)
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
 
     /* Set device name */
-    int rc = ble_svc_gap_device_name_set(DEVICE_NAME);
-    assert(rc == 0);
+    const char *name = device_name ? device_name : "ESP32-S3-Serial";
+    int rc = ble_svc_gap_device_name_set(name);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "Failed to set device name; rc=%d", rc);
+        return ESP_FAIL;
+    }
 
     /* Initialize mandatory GATT and GAP services */
     ble_svc_gap_init();
@@ -299,7 +302,7 @@ static void ble_init(void)
     rc = nus_service_init(nus_rx_callback);
     if (rc != 0) {
         ESP_LOGE(TAG, "Failed to init NUS service; rc=%d", rc);
-        return;
+        return ESP_FAIL;
     }
 
     /* Initialize BLE store configuration */
@@ -310,24 +313,91 @@ static void ble_init(void)
 
     /* Start the host task */
     nimble_port_freertos_init(ble_host_task);
+
+    return ESP_OK;
 }
 
-void app_main(void)
+/*******************************************************************************
+ * Public API Implementation
+ ******************************************************************************/
+
+esp_err_t ble_serial_init(const char *device_name)
 {
-    ESP_LOGI(TAG, "=== BLE Serial Application Starting ===");
+    ESP_LOGI(TAG, "=== BLE Serial Component Initializing ===");
     ESP_LOGI(TAG, "ESP-IDF Version: %s", esp_get_idf_version());
+
+    /* Validate device name length */
+    if (device_name && strlen(device_name) > 29) {
+        ESP_LOGE(TAG, "Device name too long (max 29 characters)");
+        return ESP_ERR_INVALID_ARG;
+    }
 
     /* Initialize command processor */
     if (cmd_processor_init() != 0) {
         ESP_LOGE(TAG, "Failed to initialize command processor");
-        return;
+        return ESP_FAIL;
     }
 
     /* Save original vprintf handler and install custom handler for BLE output */
     original_vprintf = esp_log_set_vprintf(ble_vprintf_handler);
 
     /* Initialize BLE */
-    ble_init();
+    esp_err_t ret = ble_init(device_name);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize BLE");
+        return ret;
+    }
 
-    ESP_LOGI(TAG, "Initialization complete");
+    ESP_LOGI(TAG, "BLE Serial initialization complete");
+    return ESP_OK;
+}
+
+esp_err_t ble_serial_register_command(const char *cmd_name,
+                                       ble_serial_cmd_handler_t handler,
+                                       const char *description)
+{
+    int ret = cmd_processor_register_command(cmd_name, handler, description);
+    if (ret == 0) {
+        return ESP_OK;
+    }
+    return ESP_FAIL;
+}
+
+esp_err_t ble_serial_send_response(uint16_t conn_handle, const char *format, ...)
+{
+    char buffer[256];
+    va_list args;
+
+    va_start(args, format);
+    int len = vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+
+    if (len > 0 && len < sizeof(buffer)) {
+        int ret = cmd_processor_send_response(conn_handle, "%s", buffer);
+        return (ret == 0) ? ESP_OK : ESP_FAIL;
+    }
+
+    return ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t ble_serial_enable_logging(void)
+{
+    cmd_processor_enable_logging();
+    return ESP_OK;
+}
+
+esp_err_t ble_serial_disable_logging(void)
+{
+    cmd_processor_disable_logging();
+    return ESP_OK;
+}
+
+bool ble_serial_is_logging_enabled(void)
+{
+    return cmd_processor_is_logging_enabled();
+}
+
+bool ble_serial_is_connected(void)
+{
+    return (nus_conn_handle != BLE_HS_CONN_HANDLE_NONE);
 }

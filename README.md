@@ -29,6 +29,114 @@ A Bluetooth Low Energy (BLE) serial interface for ESP32-S3 using the Nordic UART
 - Python 3.8+ with ESP-IDF tools installed
 - BLE terminal app (recommended: nRF Connect for Mobile)
 
+## Using as a Component in Your Project
+
+The `ble_serial` component can be integrated into any ESP-IDF project:
+
+### Option 1: Copy Component Directory
+
+1. **Copy the component** to your project:
+```bash
+cp -r components/ble_serial /path/to/your-project/components/
+```
+
+2. **Update your main CMakeLists.txt** to include the component:
+```cmake
+# In your-project/main/CMakeLists.txt
+idf_component_register(
+    SRCS "main.c"
+    INCLUDE_DIRS "."
+    REQUIRES ble_serial   # Add this
+)
+```
+
+3. **Add required configuration** to your `sdkconfig.defaults`:
+```ini
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_EXT_ADV=n
+```
+
+4. **Use in your code**:
+```c
+#include "ble_serial.h"
+
+void app_main(void)
+{
+    // Initialize BLE serial with your device name
+    ble_serial_init("MyDevice");
+
+    // Optionally register custom commands
+    ble_serial_register_command("test", my_handler, "Test command");
+
+    // Your application code...
+}
+```
+
+### Option 2: Git Submodule (for version control)
+
+Since the component is nested in `components/ble_serial/` within this repo, you need to tell ESP-IDF where to find it:
+
+```bash
+# Add entire repo as submodule in external directory
+cd your-project
+git submodule add <repo-url> external/ble-serial
+
+# Initialize and update
+git submodule update --init --recursive
+```
+
+Then **add to your project's root CMakeLists.txt** (before `project()`):
+
+```cmake
+# In your-project/CMakeLists.txt
+cmake_minimum_required(VERSION 3.16)
+
+# Add the component directory from submodule
+set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/external/ble-serial/components")
+
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(your-project-name)
+```
+
+Then follow steps 2-4 from Option 1 (CMakeLists.txt and code usage).
+
+### Component Dependencies
+
+The component automatically handles these dependencies:
+- `nvs_flash` - For BLE configuration storage
+- `bt` - NimBLE Bluetooth stack
+- `freertos` - Task management (private dependency)
+
+No additional manual configuration needed.
+
+### Public API Summary
+
+```c
+// Initialize (call once in app_main)
+esp_err_t ble_serial_init(const char *device_name);
+
+// Register custom commands
+esp_err_t ble_serial_register_command(const char *cmd_name,
+                                       ble_serial_cmd_handler_t handler,
+                                       const char *description);
+
+// Send responses from command handlers
+esp_err_t ble_serial_send_response(uint16_t conn_handle, const char *format, ...);
+
+// Control log streaming
+esp_err_t ble_serial_enable_logging(void);
+esp_err_t ble_serial_disable_logging(void);
+bool ble_serial_is_logging_enabled(void);
+
+// Check connection status
+bool ble_serial_is_connected(void);
+```
+
+See `main/main.c` for complete usage examples.
+
 ## Building and Flashing
 
 ### Setup ESP-IDF Environment
@@ -195,45 +303,68 @@ CONFIG_BT_NIMBLE_EXT_ADV=n
 
 ```
 ble-serial/
+├── components/
+│   └── ble_serial/                  # Reusable BLE Serial component
+│       ├── include/
+│       │   └── ble_serial.h         # Public API
+│       ├── src/
+│       │   ├── ble_serial.c         # Component implementation
+│       │   ├── nus_service.c        # Nordic UART Service
+│       │   ├── nus_service.h
+│       │   ├── cmd_processor.c      # Command processing
+│       │   └── cmd_processor.h
+│       └── CMakeLists.txt
 ├── main/
-│   ├── ble-serial.c         # Main application & BLE setup
-│   ├── nus_service.c        # Nordic UART Service implementation
-│   ├── nus_service.h
-│   ├── cmd_processor.c      # Command processing task
-│   ├── cmd_processor.h
+│   ├── main.c                       # Example application
 │   └── CMakeLists.txt
-├── sdkconfig.defaults       # Default configuration
-├── CMakeLists.txt           # Root build config
-├── IMPLEMENTATION_PLAN.md   # Development roadmap
-└── README.md                # This file
+├── sdkconfig.defaults               # Default configuration
+├── CMakeLists.txt                   # Root build config
+├── IMPLEMENTATION_PLAN.md           # Development roadmap
+└── README.md                        # This file
 ```
 
 ## Development
 
 ### Adding Custom Commands
 
-Edit `cmd_processor.c`:
+The component supports dynamic command registration. Add commands in your `main.c` after calling `ble_serial_init()`:
 
-1. Add forward declaration:
 ```c
-static void cmd_mycommand(uint16_t conn_handle);
-```
+#include "ble_serial.h"
 
-2. Add to command parser in `process_command()`:
-```c
-} else if (strcmp(cmd_name, "mycommand") == 0) {
-    cmd_mycommand(conn_handle);
-```
-
-3. Implement handler:
-```c
-static void cmd_mycommand(uint16_t conn_handle)
+/* Define your command handler */
+static void cmd_mycommand_handler(uint16_t conn_handle, const char *args)
 {
-    send_response(conn_handle, "My custom response\r\n");
+    if (args != NULL) {
+        ble_serial_send_response(conn_handle, "You said: %s\r\n", args);
+    } else {
+        ble_serial_send_response(conn_handle, "Hello from custom command!\r\n");
+    }
+}
+
+void app_main(void)
+{
+    /* Initialize BLE serial */
+    ble_serial_init("MyDevice");
+
+    /* Register your custom command */
+    ble_serial_register_command("mycommand", cmd_mycommand_handler,
+                                 "My custom command");
+
+    /* Command is now available and will appear in 'help' output */
 }
 ```
 
-4. Update help text in `cmd_help()`
+**Features:**
+- Up to 128 custom commands can be registered
+- Commands automatically appear in `help` output
+- Cannot override built-in commands (hello, version, status, speed, log, reset, help)
+- Command handlers receive connection handle and optional arguments
+- Use `ble_serial_send_response()` to send responses back to the client
+
+**Example handlers** are provided in `main/main.c`:
+- `greet` - Greets user by name
+- `uptime` - Shows formatted system uptime
 
 ### Build Configuration
 

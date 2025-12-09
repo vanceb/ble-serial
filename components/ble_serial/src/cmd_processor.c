@@ -32,6 +32,18 @@ static QueueHandle_t cmd_queue = NULL;
 static bool ble_logging_enabled = false;
 static uint16_t log_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 
+/* Custom command registry */
+#define MAX_CUSTOM_COMMANDS 128
+typedef struct {
+    char cmd_name[32];
+    cmd_handler_t handler;
+    char description[64];
+    bool in_use;
+} custom_cmd_t;
+
+static custom_cmd_t custom_commands[MAX_CUSTOM_COMMANDS];
+static int custom_cmd_count = 0;
+
 /* Forward declarations */
 static void cmd_processor_task(void *param);
 static void process_command(uint16_t conn_handle, const char *cmd, uint16_t len);
@@ -46,8 +58,16 @@ static void cmd_speed(uint16_t conn_handle);
 static void cmd_reset(uint16_t conn_handle);
 static void cmd_log(uint16_t conn_handle, const char *arg);
 
+/* Helper functions */
+static bool is_builtin_command(const char *cmd_name);
+static custom_cmd_t* find_custom_command(const char *cmd_name);
+
 int cmd_processor_init(void)
 {
+    /* Initialize custom command registry */
+    memset(custom_commands, 0, sizeof(custom_commands));
+    custom_cmd_count = 0;
+
     /* Create command queue */
     cmd_queue = xQueueCreate(CMD_QUEUE_SIZE, sizeof(cmd_msg_t));
     if (cmd_queue == NULL) {
@@ -123,10 +143,13 @@ static void process_command(uint16_t conn_handle, const char *cmd, uint16_t len)
 
     /* Parse command and arguments */
     char cmd_name[32];
-    char cmd_arg[32];
-    int tokens = sscanf(cmd, "%31s %31s", cmd_name, cmd_arg);
+    char cmd_arg[224];  /* Increased to allow longer arguments */
+    int tokens = sscanf(cmd, "%31s %223[^\n]", cmd_name, cmd_arg);
 
-    /* Execute command */
+    /* Prepare args pointer (NULL if no arguments) */
+    const char *args = (tokens >= 2) ? cmd_arg : NULL;
+
+    /* Execute built-in command */
     if (strcmp(cmd_name, "hello") == 0) {
         cmd_hello(conn_handle);
     } else if (strcmp(cmd_name, "version") == 0) {
@@ -146,7 +169,13 @@ static void process_command(uint16_t conn_handle, const char *cmd, uint16_t len)
             send_response(conn_handle, "Usage: log [on|off]\r\n");
         }
     } else {
-        send_response(conn_handle, "Unknown command: '%s'\r\nType 'help' for available commands.\r\n", cmd_name);
+        /* Check for custom command */
+        custom_cmd_t *custom_cmd = find_custom_command(cmd_name);
+        if (custom_cmd != NULL && custom_cmd->handler != NULL) {
+            custom_cmd->handler(conn_handle, args);
+        } else {
+            send_response(conn_handle, "Unknown command: '%s'\r\nType 'help' for available commands.\r\n", cmd_name);
+        }
     }
 }
 
@@ -191,15 +220,26 @@ static void cmd_version(uint16_t conn_handle)
 /* Command: help */
 static void cmd_help(uint16_t conn_handle)
 {
-    send_response(conn_handle,
-        "Available commands:\r\n"
-        "  hello        - Say hello\r\n"
-        "  version      - Show firmware version\r\n"
-        "  status       - Show system status\r\n"
-        "  speed        - Test throughput with multiple messages\r\n"
-        "  log [on|off] - Enable/disable BLE logging\r\n"
-        "  reset        - Reboot device\r\n"
-        "  help         - Show this help\r\n");
+    send_response(conn_handle, "Available commands:\r\n");
+    send_response(conn_handle, "  hello        - Say hello\r\n");
+    send_response(conn_handle, "  version      - Show firmware version\r\n");
+    send_response(conn_handle, "  status       - Show system status\r\n");
+    send_response(conn_handle, "  speed        - Test throughput with multiple messages\r\n");
+    send_response(conn_handle, "  log [on|off] - Enable/disable BLE logging\r\n");
+    send_response(conn_handle, "  reset        - Reboot device\r\n");
+    send_response(conn_handle, "  help         - Show this help\r\n");
+
+    /* List custom commands */
+    if (custom_cmd_count > 0) {
+        send_response(conn_handle, "\r\nCustom commands:\r\n");
+        for (int i = 0; i < MAX_CUSTOM_COMMANDS; i++) {
+            if (custom_commands[i].in_use) {
+                send_response(conn_handle, "  %-12s - %s\r\n",
+                             custom_commands[i].cmd_name,
+                             custom_commands[i].description);
+            }
+        }
+    }
 }
 
 /* Command: status */
@@ -258,6 +298,107 @@ static void cmd_log(uint16_t conn_handle, const char *arg)
     }
 }
 
+/* Helper: Check if command name is a built-in command */
+static bool is_builtin_command(const char *cmd_name)
+{
+    static const char *builtins[] = {
+        "hello", "version", "help", "status", "speed", "reset", "log"
+    };
+
+    for (int i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) {
+        if (strcmp(cmd_name, builtins[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Helper: Find custom command by name */
+static custom_cmd_t* find_custom_command(const char *cmd_name)
+{
+    for (int i = 0; i < MAX_CUSTOM_COMMANDS; i++) {
+        if (custom_commands[i].in_use &&
+            strcmp(custom_commands[i].cmd_name, cmd_name) == 0) {
+            return &custom_commands[i];
+        }
+    }
+    return NULL;
+}
+
+/* Public API: Register a custom command */
+int cmd_processor_register_command(const char *cmd_name,
+                                     cmd_handler_t handler,
+                                     const char *description)
+{
+    /* Validate parameters */
+    if (cmd_name == NULL || handler == NULL || description == NULL) {
+        ESP_LOGE(TAG, "Invalid command parameters");
+        return -1;
+    }
+
+    if (strlen(cmd_name) == 0 || strlen(cmd_name) >= 32) {
+        ESP_LOGE(TAG, "Command name must be 1-31 characters");
+        return -1;
+    }
+
+    if (strlen(description) >= 64) {
+        ESP_LOGE(TAG, "Description must be < 64 characters");
+        return -1;
+    }
+
+    /* Check if it's a built-in command */
+    if (is_builtin_command(cmd_name)) {
+        ESP_LOGE(TAG, "Cannot override built-in command: %s", cmd_name);
+        return -1;
+    }
+
+    /* Check if command already registered */
+    if (find_custom_command(cmd_name) != NULL) {
+        ESP_LOGE(TAG, "Command already registered: %s", cmd_name);
+        return -1;
+    }
+
+    /* Find free slot */
+    for (int i = 0; i < MAX_CUSTOM_COMMANDS; i++) {
+        if (!custom_commands[i].in_use) {
+            strncpy(custom_commands[i].cmd_name, cmd_name, sizeof(custom_commands[i].cmd_name) - 1);
+            custom_commands[i].cmd_name[sizeof(custom_commands[i].cmd_name) - 1] = '\0';
+
+            custom_commands[i].handler = handler;
+
+            strncpy(custom_commands[i].description, description, sizeof(custom_commands[i].description) - 1);
+            custom_commands[i].description[sizeof(custom_commands[i].description) - 1] = '\0';
+
+            custom_commands[i].in_use = true;
+            custom_cmd_count++;
+
+            ESP_LOGI(TAG, "Registered custom command: %s", cmd_name);
+            return 0;
+        }
+    }
+
+    ESP_LOGE(TAG, "Command registry full (%d/%d)", custom_cmd_count, MAX_CUSTOM_COMMANDS);
+    return -1;
+}
+
+/* Public API: Send response wrapper */
+int cmd_processor_send_response(uint16_t conn_handle, const char *format, ...)
+{
+    char buffer[256];
+    va_list args;
+
+    va_start(args, format);
+    int len = vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+
+    if (len > 0 && len < sizeof(buffer)) {
+        send_response(conn_handle, "%s", buffer);
+        return 0;
+    }
+
+    return -1;
+}
+
 /* Public API: Set connection handle for logging */
 void cmd_processor_set_conn_handle(uint16_t conn_handle)
 {
@@ -272,4 +413,22 @@ void cmd_processor_send_log(const char *log_str, uint16_t len)
         /* Send without the delay since logs are already rate-limited by the system */
         nus_send(log_conn_handle, (const uint8_t *)log_str, len);
     }
+}
+
+/* Public API: Enable BLE logging */
+void cmd_processor_enable_logging(void)
+{
+    ble_logging_enabled = true;
+}
+
+/* Public API: Disable BLE logging */
+void cmd_processor_disable_logging(void)
+{
+    ble_logging_enabled = false;
+}
+
+/* Public API: Check if BLE logging is enabled */
+bool cmd_processor_is_logging_enabled(void)
+{
+    return ble_logging_enabled;
 }

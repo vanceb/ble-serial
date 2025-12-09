@@ -1,0 +1,15 @@
+idf_component_register(
+    SRCS
+        "src/ble_serial.c"
+        "src/nus_service.c"
+        "src/cmd_processor.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        nvs_flash
+        bt
+    PRIV_REQUIRES
+        freertos
+)
