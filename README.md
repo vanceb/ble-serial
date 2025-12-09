@@ -82,7 +82,7 @@ Since the component is nested in `components/ble_serial/` within this repo, you 
 ```bash
 # Add entire repo as submodule in external directory
 cd your-project
-git submodule add <repo-url> external/ble-serial
+git submodule add https://github.com/vanceb/ble-serial.git external/ble-serial
 
 # Initialize and update
 git submodule update --init --recursive
