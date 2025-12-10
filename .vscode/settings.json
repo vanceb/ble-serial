@@ -1,0 +1,9 @@
+{
+    "idf.espIdfPath": "/home/vance/esp/esp-idf",
+    "idf.toolsPath": "/home/vance/.espressif",
+    "idf.pythonBinPath": "/home/vance/.espressif/python_env/idf6.1_py3.12_env/bin/python",
+    "idf.customExtraPaths": "",
+    "idf.customExtraVars": "",
+    "C_Cpp.intelliSenseEngine": "default",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json"
+}

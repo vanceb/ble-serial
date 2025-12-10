@@ -4,9 +4,14 @@ sdkconfig
 sdkconfig.old
 dependencies.lock
 
-# IDE
-.vscode/
+# IDE - keep shared config, ignore personal settings
+.vscode/*
+!.vscode/c_cpp_properties.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
 .idea/
 *.swp
 *.swo
 *~
+*.code-workspace
